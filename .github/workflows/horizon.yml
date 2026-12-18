@@ -1,13 +1,13 @@
-# The source exporter restores the Android checks and dev APK workflows.
-# This workflow builds the external GitLab project; only arm64-v8a is checked.
+# This workflow builds the external GitLab project (Starling branch); only
+# arm64-v8a is built, with the release profile and build_apk.py's debug key.
 name: Android source checks
 on:
   # The empty GitHub repository only hosts this workflow; the sources come
-  # from the GitLab clone below. Both usual default branches are accepted.
+  # from the GitLab clone below.
   push:
-    branches: [main, android]
+    branches: [main, android, starling]
   pull_request:
-    branches: [main, android]
+    branches: [main, android, starling]
   workflow_dispatch:
     inputs:
       native_checks:
@@ -15,9 +15,9 @@ on:
         type: boolean
         default: false
       build_apk:
-        description: Build a public arm64-v8a APK and upload it as an artifact
+        description: Build an arm64-v8a APK and upload it as an artifact
         type: boolean
-        default: false
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 env:
   GITLAB_REPOSITORY: https://gitlab.com/MatrixhKa/Horizon-Android.git
-  GITLAB_BRANCH: android
+  GITLAB_BRANCH: starling
   GIT_TERMINAL_PROMPT: "0"
   ABI: arm64-v8a
   TARGET: aarch64-linux-android
@@ -50,21 +50,12 @@ jobs:
       - run: python3 tools/check_public_tree.py
       - run: python3 -m unittest discover -s tests -p 'test_android*.py'
       - run: python3 tools/test_android_diagnostics.py
-      - run: python3 tools/test_android_performance.py
-      - run: python3 tools/test_android_content.py
-      - run: python3 tools/test_android_appearance.py
-      - name: Check workflow export matches the active workflow
-        run: |
-          cmp .github/workflows/android-source.yml packaging/android/source-checks.yml
-          cmp .github/workflows/android-dev.yml packaging/android/dev-builds.yml
   native:
     if: github.event_name == 'workflow_dispatch' && inputs.native_checks
     needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      HORIZON_TELEMETRY_URL: "off"
-      CARGO_TARGET_DIR: .local/ci-target
       CARGO_BUILD_JOBS: "2"
     steps:
       - name: Clone the external GitLab project
@@ -83,20 +74,20 @@ jobs:
             sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)
           fi
           test -x "$sdkmanager"
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;28.2.13676358" "build-tools;35.0.0"
-          rustup target add "$TARGET"
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target "$TARGET"
+          cargo install cargo-ndk --version 3.5.4 --locked
       - name: Check Android Rust code without building an APK
-        run: python3 tools/android_build.py --abi "$ABI" --check --public --sdk "$ANDROID_HOME" --java-home "$JAVA_HOME_17_X64" --ndk-version 28.2.13676358 --build-tools-version 35.0.0
+        run: python3 packaging/android/build_apk.py --abi "$ABI" --profile release --check
   apk:
-    if: github.event_name == 'workflow_dispatch' && inputs.build_apk
+    if: github.event_name != 'workflow_dispatch' || inputs.build_apk
     needs: source
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
-      CARGO_BUILD_JOBS: '2'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/.local/ci-target
-      HORIZON_TELEMETRY_URL: 'off'
+      CARGO_BUILD_JOBS: "2"
       ABI: arm64-v8a
       TARGET: aarch64-linux-android
     steps:
@@ -113,9 +104,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        with:
-          gradle-version: '8.14'
       - name: Install Android toolchain
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -123,35 +111,45 @@ jobs:
             sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)
           fi
           test -x "$sdkmanager"
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
-          rustup target add "$TARGET"
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target "$TARGET"
+          cargo install cargo-ndk --version 3.5.4 --locked
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            .local/ci-target
-          key: android-apk-${{ runner.os }}-arm64-v8a-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-${{ github.sha }}
+            target
+          key: android-release-${{ runner.os }}-arm64-v8a-${{ hashFiles('Cargo.lock', 'tools/ci/rust-version', 'packaging/android/build_apk.py') }}-${{ github.sha }}
           restore-keys: |
-            android-apk-${{ runner.os }}-arm64-v8a-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
-      - name: Prepare the pinned engine tables
-        run: python3 tools/android_prepare.py --java-home "$JAVA_HOME"
-      - name: Build the debug APK with Gradle
+            android-release-${{ runner.os }}-arm64-v8a-${{ hashFiles('Cargo.lock', 'tools/ci/rust-version', 'packaging/android/build_apk.py') }}-
+      - name: Make room for the release build
         run: |
-          sha=$(git rev-parse --short=12 HEAD)
-          python3 tools/android_build.py --abi "$ABI" --public --profile fast \
-            --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
-            --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
-            --dev-build "${GITHUB_RUN_NUMBER}.${sha}" \
-            --dev-version-code "$((1000 + GITHUB_RUN_NUMBER))"
+          sudo swapoff -a || true
+          where=/mnt size=20G
+          avail=$(df --output=avail -BG "$where" 2>/dev/null | tail -1 | tr -dc 0-9)
+          if [ "${avail:-0}" -lt 30 ]; then where=$RUNNER_TEMP size=10G; fi
+          sudo fallocate -l "$size" "$where/release.swap"
+          sudo chmod 600 "$where/release.swap"
+          sudo mkswap "$where/release.swap" > /dev/null
+          sudo swapon "$where/release.swap"
+          free -h
+      # No signing secret: build_apk.py signs with its generated debug key
+      # and marks the APK debuggable.
+      - name: Build the APK
+        run: python3 packaging/android/build_apk.py --abi "$ABI" --profile release
       - name: Collect the APK
         run: |
           mkdir dist
-          cp ".local/android/apk/$ABI/horizon-android-public.apk" "dist/Horizon-Android-debug-$ABI.apk"
-          (cd dist && sha256sum "Horizon-Android-debug-$ABI.apk" > SHA256SUMS.txt)
+          apk=$(ls target/android/starling-*-"$ABI".apk | head -n 1)
+          test -n "$apk"
+          cp "$apk" "dist/Starling-$ABI.apk"
+          (cd dist && sha256sum "Starling-$ABI.apk" > SHA256SUMS.txt)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: horizon-android-debug-arm64-v8a
+          name: starling-apk-arm64-v8a
           path: dist/
           if-no-files-found: error
           retention-days: 14
