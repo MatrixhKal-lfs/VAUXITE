@@ -1,5 +1,8 @@
-# This workflow builds the external GitLab project (Starling branch); only
-# arm64-v8a is built, with the release profile and build_apk.py's debug key.
+# This workflow builds the external GitLab project (Starling branch) as the
+# mod store's Compile v2 game: arm64-v8a, the staged game, the mod API as
+# dylibs, and build_apk.py's debug key. The profile and staged game match the
+# store's base for SUNRISE_GAME_BUILD_ID, so the store's native mod libraries
+# load in the APK.
 name: Android source checks
 on:
   # The empty GitHub repository only hosts this workflow; the sources come
@@ -90,6 +93,11 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       ABI: arm64-v8a
       TARGET: aarch64-linux-android
+      # The mod store's newest base (mod-builds store/builds.json), the
+      # upstream commit this fork's starling branch is based on. The fork's
+      # commits lie outside the mod API, so the APK names that base and keeps
+      # its store libraries and its fast profile.
+      SUNRISE_GAME_BUILD_ID: "e8f7d1528fd3384287110e52b62f770e0bae0df6"
     steps:
       - name: Clone the external GitLab project
         env:
@@ -122,9 +130,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: android-release-${{ runner.os }}-arm64-v8a-${{ hashFiles('Cargo.lock', 'tools/ci/rust-version', 'packaging/android/build_apk.py') }}-${{ github.sha }}
+          key: android-store-${{ runner.os }}-arm64-v8a-${{ hashFiles('Cargo.lock', 'tools/ci/rust-version', 'packaging/android/build_apk.py', 'tools/android_native_sdk.py') }}-${{ github.sha }}
           restore-keys: |
-            android-release-${{ runner.os }}-arm64-v8a-${{ hashFiles('Cargo.lock', 'tools/ci/rust-version', 'packaging/android/build_apk.py') }}-
+            android-store-${{ runner.os }}-arm64-v8a-${{ hashFiles('Cargo.lock', 'tools/ci/rust-version', 'packaging/android/build_apk.py', 'tools/android_native_sdk.py') }}-
       - name: Make room for the release build
         run: |
           sudo swapoff -a || true
@@ -136,10 +144,24 @@ jobs:
           sudo mkswap "$where/release.swap" > /dev/null
           sudo swapon "$where/release.swap"
           free -h
+      # Compile v2: the arm64 APK's game is a set of Rust libraries, so a
+      # native mod plays from a small library of its own which mod-builds'
+      # store builds for the base commit and fast profile. Stage the checkout
+      # first (replacement slots, functions.json, internals.json, loops.json),
+      # keeping .git so build_apk.py still names the commit.
+      - name: The staged game
+        run: |
+          staged=$(python3 tools/prebuilt_game.py stage "$RUNNER_TEMP/staging" --widen | tail -1)
+          rsync -a --delete --exclude .git --exclude target "$staged/" ./
+          ls functions.json internals.json loops.json
+      - name: The game and the mod API as dylibs
+        run: python3 tools/android_native_sdk.py prepare
       # No signing secret: build_apk.py signs with its generated debug key
       # and marks the APK debuggable.
       - name: Build the APK
-        run: python3 packaging/android/build_apk.py --abi "$ABI" --profile release
+        env:
+          RUSTFLAGS: "-C prefer-dynamic"
+        run: python3 packaging/android/build_apk.py --abi "$ABI" --profile fast
       - name: Collect the APK
         run: |
           mkdir dist
