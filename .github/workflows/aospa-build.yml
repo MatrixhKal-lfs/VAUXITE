@@ -75,11 +75,6 @@ jobs:
           make -j"$(nproc --all)" O=out CC="ccache clang"
           ccache -s
 
-      - name: Prepare Release Artifact
-        run: |
-          mkdir -p output
-          cp kernel/out/arch/arm64/boot/Image.gz "output/Image-vauxite-devon-${{ github.run_number }}.gz"
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -91,7 +86,7 @@ jobs:
             Kernel: vauxite
             Compiler: AOSP Clang r639965
             Build #${{ github.run_number }}
-          files: output/Image-vauxite-devon-${{ github.run_number }}.gz
+          files: kernel/out/arch/arm64/boot/Image.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -102,6 +97,6 @@ jobs:
         run: |
           curl -s \
             -F chat_id="$TG_CHAT_ID" \
-            -F document=@"output/Image-vauxite-devon-${{ github.run_number }}.gz" \
+            -F document=@"kernel/out/arch/arm64/boot/Image.gz" \
             -F caption="vauxite Kernel vauxite-devon #${{ github.run_number }}" \
             "https://api.telegram.org/bot$TG_TOKEN/sendDocument"
