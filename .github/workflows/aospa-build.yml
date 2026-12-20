@@ -66,12 +66,7 @@ jobs:
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE/kernel"
 
           ccache -z
-          mkdir -p out
-          sh scripts/kconfig/merge_config.sh -m -O out \
-            arch/arm64/configs/vendor/bengal-perf_defconfig \
-            arch/arm64/configs/vendor/ext_config/moto-bengal.config \
-            arch/arm64/configs/vendor/ext_config/devon-default.config
-          make -j"$(nproc --all)" O=out CC="ccache clang" olddefconfig
+          make -j"$(nproc --all)" O=out CC="ccache clang" vendor/devon_defconfig
           make -j"$(nproc --all)" O=out CC="ccache clang"
           ccache -s
 
