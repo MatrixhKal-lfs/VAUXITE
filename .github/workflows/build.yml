@@ -9,9 +9,9 @@ on:
         type: choice
         options:
           - Ayanami-rc2
-          - Ayanami-rc2-kona-2
+          - vauxite
           - staging
-        default: staging
+        default: vauxite
 
 permissions:
   contents: write
@@ -43,7 +43,7 @@ jobs:
           BRANCH: ${{ inputs.branch }}
         run: |
           case "$BRANCH" in
-            Ayanami-rc2-kona-2) suffix="Kona-rhode" ;;
+            Ayanami-rc2-kona-2) suffix="vauxite-rhode" ;;
             Ayanami-rc2)        suffix="rhode" ;;
             *)                  suffix="staging-rhode" ;;
           esac
@@ -83,6 +83,15 @@ jobs:
         working-directory: kernel
         run: curl -LSs "https://github.com/Baka-SU/BakaSU/raw/refs/heads/main/kernel/setup.sh" | bash -s
 
+      - name: Generate defconfig
+        working-directory: kernel
+        run: |
+          mkdir -p out
+          sh scripts/kconfig/merge_config.sh -m -O out/ \
+            arch/arm64/configs/vendor/bengal-perf_defconfig \
+            arch/arm64/configs/vendor/ext_config/moto-bengal.config \
+            arch/arm64/configs/vendor/ext_config/rhode-default.config
+
       - name: Build Kernel
         working-directory: kernel
         run: |
@@ -100,7 +109,6 @@ jobs:
 
           ccache -z
           mkdir -p out
-          make -j"$(nproc --all)" O=out CC="ccache clang" vendor/ayanami_defconfig
           make -j"$(nproc --all)" O=out CC="ccache clang"
           ccache -s
 
